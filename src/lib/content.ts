@@ -166,7 +166,5 @@ export const skillGroups = [
 export const contacts = [
   { kind: "email", label: "Email", value: "dharaneeshk89@gmail.com", href: "mailto:dharaneeshk89@gmail.com" },
   { kind: "linkedin", label: "LinkedIn", value: "dharaneeshlinkk", href: "https://www.linkedin.com/in/dharaneeshlinkk/" },
-  { kind: "instagram", label: "Instagram", value: "@dkn3z", href: "https://www.instagram.com/dkn3z" },
   { kind: "github", label: "GitHub", value: "Bankai11", href: "https://github.com/Bankai11" },
-  { kind: "whatsapp", label: "WhatsApp", value: "+91 90191 45349", href: "https://wa.me/919019145349" },
 ] as const;

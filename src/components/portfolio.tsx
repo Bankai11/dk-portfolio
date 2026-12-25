@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUpRight, ChevronsDown, Download, Github, Instagram, Linkedin, Mail, MessageCircle, Volume2, VolumeX } from "lucide-react";
+import { ArrowUpRight, ChevronsDown, Download, Github, Linkedin, Mail, Volume2, VolumeX } from "lucide-react";
 import { certifications, contacts, education, internships, patent, profile, projects, skillGroups } from "@/lib/content";
 import { createSound, type Sound } from "@/lib/sound";
 
@@ -34,7 +34,7 @@ const NAV = [
   { label: "Contact", from: LAST, to: LAST },
 ];
 
-const contactIcons = { email: Mail, linkedin: Linkedin, instagram: Instagram, github: Github, whatsapp: MessageCircle };
+const contactIcons = { email: Mail, linkedin: Linkedin, github: Github };
 const minuteOf = (stop: number) => Math.round((stop / LAST) * 90);
 const pad = (n: number) => String(n).padStart(2, "0");
 
