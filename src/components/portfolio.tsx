@@ -1,190 +1,446 @@
 "use client";
 
-import { motion, useScroll, useSpring } from "framer-motion";
-import { ArrowDownRight, ArrowUpRight, Asterisk, Download, Github, Instagram, Linkedin, MessageCircle, MoveRight } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUpRight, ChevronsDown, Download, Github, Instagram, Linkedin, Mail, MessageCircle, Volume2, VolumeX } from "lucide-react";
+import { certifications, contacts, education, internships, patent, profile, projects, skillGroups } from "@/lib/content";
+import { createSound, type Sound } from "@/lib/sound";
 
-const techIcons: Record<string, string> = {
-  "Node.js": "/tech/nodejs.svg", JavaScript: "/tech/javascript.svg", "Registry APIs": "/tech/npm.svg",
-  FastAPI: "/tech/fastapi.svg", PostgreSQL: "/tech/postgresql.svg", "Redis / ARQ": "/tech/redis.svg",
-  Gemini: "/tech/gemini.svg", Docker: "/tech/docker.svg", Python: "/tech/python.svg",
-  Flask: "/tech/flask.svg", "Scikit-learn": "/tech/scikitlearn.svg", Scapy: "/tech/python.svg",
-};
+// One stop per screen. Stop 0 is the kick-off, the last one is the goal.
+const STOPS = [
+  "Kick-off",
+  "Education",
+  ...projects.map((p) => p.title),
+  "Patent",
+  ...internships.map((i) => i.company),
+  "Certifications",
+  "Skills",
+  "Contact",
+];
+const LAST = STOPS.length - 1;
+const FIRST_PROJECT = 2;
+const PATENT = FIRST_PROJECT + projects.length;
+const FIRST_INTERNSHIP = PATENT + 1;
+const CERTS = FIRST_INTERNSHIP + internships.length;
+const SKILLS = CERTS + 1;
 
-const projects = [
-  {
-    number: "01", title: "Dependor", label: "Dependency security analyzer", year: "2025",
-    className: "project-lime", mark: "D/", screenshot: "/projects/dependor.png",
-    description: "A patent-filed security tool that scans software projects, evaluates package risk, and flags malicious or vulnerable dependencies before installation.",
-    tech: ["Node.js", "Static analysis", "Registry APIs", "JavaScript"],
-    proof: "Demo analysis: 62/100 package risk score", repo: "https://github.com/Bankai11/dependor",
-  },
-  {
-    number: "02", title: "Outur AI", label: "Autonomous B2B outreach", year: "2026",
-    className: "project-blue", mark: "O°", screenshot: "/projects/outur-ai.png",
-    description: "A multi-agent platform that handles lead discovery, research, scoring, and personalized outreach through asynchronous AI workflows.",
-    tech: ["FastAPI", "PostgreSQL", "Redis / ARQ", "Gemini", "Docker"],
-    proof: "Demo run: 30 personalized drafts queued for review", repo: "https://github.com/Bankai11/outur-ai",
-  },
-  {
-    number: "03", title: "IRAS", label: "Incident response automation", year: "2026",
-    className: "project-coral project-compact", mark: "IR", screenshot: "/projects/iras.png",
-    description: "An AI-powered cybersecurity system that captures network traffic, classifies threats with machine learning, and turns incidents into clear remediation guidance.",
-    tech: ["Python", "Flask", "Scapy", "Scikit-learn", "Groq"],
-    proof: "Demo dashboard: 3 incidents across 3 severity levels", repo: null,
-  },
+const NAV = [
+  { label: "Kick-off", from: 0, to: 0 },
+  { label: "Education", from: 1, to: 1 },
+  { label: "Projects", from: FIRST_PROJECT, to: PATENT - 1 },
+  { label: "Patent", from: PATENT, to: PATENT },
+  { label: "Experience", from: FIRST_INTERNSHIP, to: CERTS - 1 },
+  { label: "Certifications", from: CERTS, to: CERTS },
+  { label: "Skills", from: SKILLS, to: SKILLS },
+  { label: "Contact", from: LAST, to: LAST },
 ];
 
-const experience = [
-  { company: "Codegnan IT Solutions", initials: "CG", logo: "/companies/codegnan.ico", website: "https://codegnan.com", role: "Java Developer Intern", period: "Jan — Mar 2026", detail: "Built Spring Boot REST APIs and server-side logic, then improved maintainability through refactoring and Git-based collaboration.", accent: "#695cff" },
-  { company: "eQuadriga Software", initials: "eQ", logo: "/companies/equadriga.ico", website: "https://www.equadriga.com", role: "Software Intern", period: "Dec 2025 — Jan 2026", detail: "Developed internal Java modules, joined weekly code reviews, and researched DeFi and smart-contract security risks.", accent: "#ff735f" },
-  { company: "Shalom Infotech", initials: "SI", logo: null, website: "https://www.shalominfotech.com", role: "Web Development Intern", period: "May — Jun 2025", detail: "Shipped responsive web interfaces while supporting front-end testing, bug fixing, and database migration work.", accent: "#24a66a" },
-];
-
-const reveal = {
-  hidden: { opacity: 0, y: 28 },
-  visible: { opacity: 1, y: 0, transition: { duration: 0.75, ease: [0.22, 1, 0.36, 1] as const } },
-};
+const contactIcons = { email: Mail, linkedin: Linkedin, instagram: Instagram, github: Github, whatsapp: MessageCircle };
+const minuteOf = (stop: number) => Math.round((stop / LAST) * 90);
+const pad = (n: number) => String(n).padStart(2, "0");
 
 export function Portfolio() {
-  const { scrollYProgress } = useScroll();
-  const scaleX = useSpring(scrollYProgress, { stiffness: 120, damping: 30, restDelta: 0.001 });
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const clockRef = useRef<HTMLSpanElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const soundRef = useRef<Sound | null>(null);
+  const progress = useRef(0);
+  const stageHeight = useRef(1);
+  const [active, setActive] = useState(0);
+  const [settled, setSettled] = useState(0);
+  const [sceneState, setSceneState] = useState<"loading" | "ready" | "failed">("loading");
+  // "locked": the browser has not let us make a sound yet (it needs a tap, click or key press).
+  const [sound, setSound] = useState<"locked" | "on" | "off">("locked");
+
+  // Scroll position -> progress (0 … LAST). The scene reads it every frame.
+  useEffect(() => {
+    const measure = () => {
+      const stage = document.querySelector<HTMLElement>(".stage");
+      stageHeight.current = stage?.offsetHeight || window.innerHeight;
+      onScroll();
+    };
+    const onScroll = () => {
+      const t = Math.min(LAST, Math.max(0, window.scrollY / stageHeight.current));
+      progress.current = t;
+      railRef.current?.style.setProperty("--p", String(t / LAST));
+      if (clockRef.current) clockRef.current.textContent = `${pad(Math.round((t / LAST) * 90))}'`;
+      setActive(Math.round(t));
+      // A card only shows once the ball has (nearly) landed on its stop.
+      setSettled(Math.abs(t - Math.round(t)) < 0.14 ? Math.round(t) : -1);
+      mainRef.current?.style.setProperty("--hero", String(Math.max(0, 1 - t * 5)));
+    };
+    measure();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  // Sound: created up front, switched on by the visitor's first tap, click or key press.
+  useEffect(() => {
+    const engine = createSound();
+    soundRef.current = engine;
+    const unlock = (event: Event) => {
+      if ((event.target as Element | null)?.closest?.(".sound-toggle")) return; // the button handles itself
+      if (engine.unlock()) setSound((state) => (state === "locked" ? "on" : state));
+    };
+    window.addEventListener("pointerup", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerup", unlock);
+      window.removeEventListener("keydown", unlock);
+      engine.dispose();
+      soundRef.current = null;
+    };
+  }, []);
+
+  const toggleSound = () => {
+    const engine = soundRef.current;
+    if (!engine) return;
+    const next = sound === "on" ? "off" : "on";
+    if (next === "on" && !engine.unlock()) return;
+    engine.setEnabled(next === "on");
+    setSound(next);
+    if (next === "on") window.setTimeout(() => engine.play("land"), 120);
+  };
+
+  // The 3D scene loads after the text is on screen, so the page is readable immediately.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+    let dispose: (() => void) | undefined;
+    import("./pitch-scene")
+      .then(({ createPitchScene }) => {
+        if (cancelled) return;
+        dispose = createPitchScene(canvas, {
+          segments: LAST,
+          getProgress: () => progress.current,
+          onEvent: (event, strength) => soundRef.current?.play(event, strength),
+          reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          initials: profile.initials,
+          shirtNumber: profile.shirtNumber,
+          onReady: () => setSceneState("ready"),
+        }).dispose;
+      })
+      .catch(() => {
+        if (!cancelled) setSceneState("failed");
+      });
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  }, []);
+
+  const jump = useCallback((stop: number) => {
+    window.scrollTo({ top: stop * stageHeight.current, behavior: "smooth" });
+  }, []);
+
+  // Mouse wheel and keyboard: one gesture = one stop. (Touch swipes snap natively.)
+  useEffect(() => {
+    let target = 0;
+    let lastStep = 0;
+    const step = (dir: number) => {
+      const now = performance.now();
+      if (now - lastStep < 620) return; // swallow trackpad inertia
+      if (now - lastStep > 1100) target = Math.round(progress.current);
+      lastStep = now;
+      target = Math.min(LAST, Math.max(0, target + dir));
+      jump(target);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) return; // pinch-zoom
+      const card = (event.target as Element | null)?.closest?.(".card");
+      if (card && card.scrollHeight > card.clientHeight + 1) {
+        const atTop = card.scrollTop <= 0;
+        const atBottom = card.scrollTop + card.clientHeight >= card.scrollHeight - 1;
+        if ((event.deltaY > 0 && !atBottom) || (event.deltaY < 0 && !atTop)) return; // let the card scroll
+      }
+      event.preventDefault();
+      if (Math.abs(event.deltaY) >= 4) step(event.deltaY > 0 ? 1 : -1);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const onControl = (event.target as Element | null)?.closest?.("a, button, input, textarea, select");
+      const dir =
+        event.key === "ArrowDown" || event.key === "PageDown" || (event.key === " " && !onControl && !event.shiftKey)
+          ? 1
+          : event.key === "ArrowUp" || event.key === "PageUp" || (event.key === " " && !onControl && event.shiftKey)
+            ? -1
+            : 0;
+      if (dir) {
+        event.preventDefault();
+        step(dir);
+      } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        target = event.key === "Home" ? 0 : LAST;
+        lastStep = performance.now();
+        jump(target);
+      }
+    };
+    window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [jump]);
+
+  const navTo = (stop: number) => {
+    soundRef.current?.play("tick");
+    jump(stop);
+  };
+
+  const stageClass = (stop: number, extra = "") => `stage${extra ? ` ${extra}` : ""}${settled === stop ? " is-active" : ""}`;
+  const cardTop = (stop: number, kicker: string) => (
+    <header className="card-top">
+      <span className="minute">{pad(minuteOf(stop))}&apos;</span>
+      <span className="kicker">{kicker}</span>
+      <span className="count">
+        {pad(stop)}/{pad(LAST)}
+      </span>
+    </header>
+  );
 
   return (
-    <main>
-      <motion.div className="progress" style={{ scaleX }} />
-      <nav className="nav shell">
-          <a className="logo" href="#top" aria-label="Dharaneesh Kesavan home">DK<span>.</span></a>
-        <div className="nav-links">
-          <a href="#work">Work</a><a href="#patent">Patent</a><a href="#experience">Experience</a><a href="#about">About</a>
-        </div>
-        <a className="contact-link" href="mailto:dharaneeshk89@gmail.com">Let&apos;s talk <ArrowUpRight size={16} /></a>
-      </nav>
+    <main ref={mainRef} className={`match scene-${sceneState}`}>
+      <canvas ref={canvasRef} className="pitch" aria-hidden="true" />
+      <div className="shade" aria-hidden="true" />
 
-      <section className="hero shell" id="top">
-        <motion.div className="eyebrow" initial="hidden" animate="visible" variants={reveal}>
-          <span className="status-dot" /> Open to software engineering opportunities
-        </motion.div>
-        <motion.div className="hero-socials" initial="hidden" animate="visible" variants={reveal} transition={{ delay: 0.1 }}>
-          <span>Connect</span>
-          <a href="https://www.linkedin.com/in/dharaneeshlinkk/" target="_blank" rel="noreferrer" aria-label="LinkedIn"><img src="/social/linkedin.svg" alt="" /></a>
-          <a href="https://wa.me/919019145349" target="_blank" rel="noreferrer" aria-label="WhatsApp"><img src="/social/whatsapp.svg" alt="" /></a>
-          <a href="https://www.instagram.com/dkn3z" target="_blank" rel="noreferrer" aria-label="Instagram"><img src="/social/instagram.svg" alt="" /></a>
-        </motion.div>
-        <motion.h1 initial="hidden" animate="visible" variants={reveal} transition={{ delay: 0.08 }}>
-          I build intelligent<br />systems that are<br /><em>secure &amp; useful.</em>
-        </motion.h1>
-        <motion.div className="hero-bottom" initial="hidden" animate="visible" variants={reveal} transition={{ delay: 0.16 }}>
-          <div className="hero-intro">
-            <span>Hello, I&apos;m</span>
-            <strong>Dharaneesh Kesavan</strong>
-            <p>Backend &amp; AI developer building reliable APIs, autonomous systems, and security-focused software.</p>
-          </div>
-          <a className="circle-link" href="#work" aria-label="View selected work"><ArrowDownRight size={26} /></a>
-        </motion.div>
-        <div className="hero-orbit" aria-hidden="true"><Asterisk size={44} /></div>
+      <header className="hud">
+        <button className="crest" onClick={() => navTo(0)} aria-label="Back to kick-off">
+          {profile.initials}
+          <b>{profile.shirtNumber}</b>
+        </button>
+        <nav className="hud-nav" aria-label="Sections">
+          {NAV.map((item) => (
+            <button
+              key={item.label}
+              className={active >= item.from && active <= item.to ? "is-current" : ""}
+              aria-current={active >= item.from && active <= item.to ? "true" : undefined}
+              onClick={() => navTo(item.from)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <div className="hud-board">
+          <span className="hud-clock" ref={clockRef} aria-hidden="true">00&apos;</span>
+          <span className="hud-stop" aria-hidden="true">{STOPS[active]}</span>
+          <button
+            className={`sound-toggle is-${sound}`}
+            onClick={toggleSound}
+            aria-pressed={sound === "on"}
+            aria-label={sound === "on" ? "Turn sound off" : "Turn sound on"}
+          >
+            {sound === "on" ? <Volume2 size={17} /> : <VolumeX size={17} />}
+            <span>{sound === "on" ? "Sound on" : sound === "off" ? "Sound off" : "Tap for sound"}</span>
+          </button>
+        </div>
+        {/* every stop is a tappable dot: this is the navigation on phones and tablets */}
+        <nav className="rail" ref={railRef} aria-label="Stops">
+          <div className="rail-fill" />
+          {STOPS.map((label, stop) => (
+            <button
+              key={label}
+              className={stop <= active ? "is-passed" : ""}
+              style={{ left: `${(stop / LAST) * 100}%` }}
+              aria-label={`Go to ${label}`}
+              aria-current={stop === active ? "true" : undefined}
+              onClick={() => navTo(stop)}
+            />
+          ))}
+          <span className="rail-ball" aria-hidden="true" />
+        </nav>
+      </header>
+
+      {/* 0 — kick-off */}
+      <section className={stageClass(0, "stage-hero")} id="kickoff">
+        <div className="hero-copy">
+          <p className="status">
+            <i /> {profile.status}
+          </p>
+          <h1>
+            <span>{profile.firstName}</span>
+            <span>{profile.lastName}</span>
+          </h1>
+          <p className="role">
+            {profile.role} <span>· {profile.focus}</span>
+          </p>
+          <p className="tagline">{profile.tagline}</p>
+        </div>
+        <button className="kick-cue" onClick={() => jump(1)}>
+          <span>Scroll to kick the ball</span>
+          <ChevronsDown size={20} />
+        </button>
       </section>
 
-      <section className="work shell" id="work">
-        <motion.div className="section-heading" initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.5 }} variants={reveal}>
-          <span>Selected work</span><span>(03)</span>
-        </motion.div>
-        <div className="project-grid">
-          {projects.map((project, index) => (
-            <motion.article className="project" key={project.title} initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.15 }} variants={reveal} transition={{ delay: index * 0.08 }}>
-              <div className={`project-visual ${project.className}`}>
-                <span className="project-mark">{project.mark}</span>
-                <span className="project-index">{project.number}</span>
-                <div className="project-shape" />
-                <div className="project-ui project-ui-real">
-                  <div className="ui-top"><span>{project.title} / product capture</span><i/><i/><i/></div>
-                  <img src={project.screenshot} alt={`${project.title} working product interface`} />
-                </div>
-                {project.repo && <a className="project-arrow" href={project.repo} target="_blank" rel="noreferrer" aria-label={`View ${project.title} on GitHub`}><ArrowUpRight /></a>}
+      {/* education */}
+      <section className={stageClass(1)} id="education">
+        <article className="card">
+          {cardTop(1, "Education")}
+          <h2>{education.degree}</h2>
+          <p className="lead">{education.school}</p>
+          <p className="pill-row">
+            <span className="pill pill-lime">{education.year}</span>
+            <span className="pill">{education.grade}</span>
+          </p>
+          <p className="body">{education.note}</p>
+        </article>
+      </section>
+
+      {/* projects */}
+      {projects.map((project, index) => {
+        const stop = FIRST_PROJECT + index;
+        return (
+          <section className={stageClass(stop)} key={project.title} id={index === 0 ? "projects" : undefined}>
+            <article className="card">
+              {cardTop(stop, `Project ${pad(index + 1)} · ${project.year}`)}
+              {project.screenshot && (
+                <img className="shot" src={project.screenshot} alt={`${project.title} product interface`} loading="lazy" decoding="async" />
+              )}
+              <h2>{project.title}</h2>
+              <p className="lead">{project.label}</p>
+              <p className="body">{project.description}</p>
+              <p className="proof">{project.highlight}</p>
+              <p className="pill-row">
+                {project.tech.map((item) => (
+                  <span className="pill" key={item}>{item}</span>
+                ))}
+              </p>
+              <a className="link-button" href={project.link.href} target="_blank" rel="noreferrer">
+                {project.link.label} <ArrowUpRight size={16} />
+              </a>
+            </article>
+          </section>
+        );
+      })}
+
+      {/* patent */}
+      <section className={stageClass(PATENT)} id="patent">
+        <article className="card card-patent">
+          {cardTop(PATENT, patent.status)}
+          <p className="patent-number">{patent.number}</p>
+          <h2 className="h2-small">{patent.title}</h2>
+          <p className="pill-row">
+            <span className="pill pill-lime">{patent.role}</span>
+            <span className="pill">{patent.office}</span>
+          </p>
+          <p className="body">{patent.summary}</p>
+          <dl className="facts">
+            {patent.facts.map((fact) => (
+              <div key={fact.label}>
+                <dt>{fact.label}</dt>
+                <dd>{fact.value}</dd>
               </div>
-              <div className="project-meta"><h2>{project.title}</h2><p>{project.label} / {project.year}</p></div>
-              <p className="project-description">{project.description}</p>
-              <div className="project-proof"><span>Verified from product capture</span>{project.proof}</div>
-              <div className="project-tech">{project.tech.map((item) => <span key={item}>{techIcons[item] ? <img src={techIcons[item]} alt="" /> : <b>{item.slice(0, 2)}</b>}<em>{item}</em></span>)}</div>
-            </motion.article>
-          ))}
-        </div>
+            ))}
+          </dl>
+        </article>
       </section>
 
-      <section className="patent shell" id="patent">
-        <motion.div className="section-heading" initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.5 }} variants={reveal}>
-          <span>Published patent application</span><span>India · 2026</span>
-        </motion.div>
-        <motion.div className="patent-card" initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.25 }} variants={reveal}>
-          <div className="patent-number"><span>Application no.</span><strong>202641063495 A</strong></div>
-          <div className="patent-copy">
-            <span className="kicker">Named inventor</span>
-            <h2>System for pre-installation dependency analysis with behavioral fingerprinting and generative alternative synthesis.</h2>
-            <p>The system evaluates package metadata, dependency compatibility, behavioral fingerprints, maintainer health, and rollback complexity before installation. It can also synthesize native-code alternatives to reduce dependency usage.</p>
+      {/* internships */}
+      {internships.map((job, index) => {
+        const stop = FIRST_INTERNSHIP + index;
+        return (
+          <section className={stageClass(stop)} key={job.company} id={index === 0 ? "experience" : undefined}>
+            <article className="card">
+              {cardTop(stop, `Internship ${pad(index + 1)}`)}
+              <div className="club">
+                <span className="club-mark">{job.logo ? <img src={job.logo} alt="" /> : job.initials}</span>
+                <div>
+                  <h2>{job.role}</h2>
+                  <p className="lead">{job.company}</p>
+                </div>
+              </div>
+              <p className="pill-row">
+                <span className="pill pill-lime">{job.period}</span>
+                <span className="pill">{job.place}</span>
+              </p>
+              <ul className="points">
+                {job.points.map((point) => (
+                  <li key={point}>{point}</li>
+                ))}
+              </ul>
+              <a className="text-link" href={job.website} target="_blank" rel="noreferrer">
+                Company site <ArrowUpRight size={16} />
+              </a>
+            </article>
+          </section>
+        );
+      })}
+
+      {/* certifications */}
+      <section className={stageClass(CERTS)} id="certifications">
+        <article className="card">
+          {cardTop(CERTS, "Certifications")}
+          <h2>Badges earned</h2>
+          <ul className="certs">
+            {certifications.map((cert) => (
+              <li key={cert.title}>
+                <span className="cert-issuer">{cert.issuer}</span>
+                <b>{cert.title}</b>
+                <em>
+                  {cert.date}
+                  {cert.detail ? ` · ${cert.detail}` : ""}
+                </em>
+              </li>
+            ))}
+          </ul>
+        </article>
+      </section>
+
+      {/* skills */}
+      <section className={stageClass(SKILLS)} id="skills">
+        <article className="card">
+          {cardTop(SKILLS, "Skills & languages")}
+          <h2>What I play with</h2>
+          <div className="skills">
+            {skillGroups.map((group) => (
+              <div key={group.label}>
+                <h3>{group.label}</h3>
+                <p className="pill-row">
+                  {group.items.map((item) => (
+                    <span className="pill" key={item}>{item}</span>
+                  ))}
+                </p>
+              </div>
+            ))}
           </div>
-          <div className="patent-facts"><div><span>Filed</span><strong>20 May 2026</strong></div><div><span>Published</span><strong>29 May 2026</strong></div><div><span>Claims</span><strong>05</strong></div><div><span>Journal</span><strong>22 / 2026</strong></div></div>
-        </motion.div>
+        </article>
       </section>
 
-      <section className="experience shell" id="experience">
-        <motion.div className="section-heading" initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.5 }} variants={reveal}>
-          <span>Industry experience</span><span>2025 — 2026</span>
-        </motion.div>
-        <div className="experience-list">
-          {experience.map((item, index) => (
-            <motion.article key={item.company} initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.4 }} variants={reveal}>
-              <span className="experience-number">0{index + 1}</span>
-              <a className="company-mark" href={item.website} target="_blank" rel="noreferrer" style={{ "--company-accent": item.accent } as React.CSSProperties}>{item.logo ? <img src={item.logo} alt={`${item.company} logo`} /> : <span>{item.initials}</span>}</a>
-              <div className="experience-title"><h3>{item.role}</h3><p>{item.company}</p></div>
-              <p className="experience-detail">{item.detail}</p>
-              <time>{item.period}</time>
-            </motion.article>
-          ))}
-        </div>
+      {/* goal — contact */}
+      <section className={stageClass(LAST, "stage-goal")} id="contact">
+        <p className="goal-shout" aria-hidden="true">Goal!</p>
+        <article className="card card-goal">
+          {cardTop(LAST, "Full time")}
+          <h2>Let&apos;s talk.</h2>
+          <p className="body">Have a role, a project, or an ambitious idea? Pick a channel.</p>
+          <ul className="contacts">
+            {contacts.map((contact) => {
+              const Icon = contactIcons[contact.kind];
+              const external = !contact.href.startsWith("mailto:");
+              return (
+                <li key={contact.kind}>
+                  <a href={contact.href} target={external ? "_blank" : undefined} rel={external ? "noreferrer" : undefined}>
+                    <Icon size={20} />
+                    <span>
+                      <b>{contact.label}</b>
+                      <em>{contact.value}</em>
+                    </span>
+                    <ArrowUpRight size={16} />
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+          <a className="resume" href={profile.resume} download>
+            <Download size={18} /> Download résumé
+          </a>
+        </article>
       </section>
-
-      <section className="about shell" id="about">
-        <motion.div className="section-heading" initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.5 }} variants={reveal}>
-          <span>About me</span><span>Trichy, Tamil Nadu</span>
-        </motion.div>
-        <motion.div className="about-lead" initial="hidden" whileInView="visible" viewport={{ once: true, amount: 0.3 }} variants={reveal}>
-          <h2>I turn complex backend problems into <em>clear, dependable products.</em></h2>
-          <p>Computer Science &amp; Business Systems student, backend builder, and security-minded AI developer. I like systems that do serious work without feeling complicated.</p>
-        </motion.div>
-        <div className="about-bento">
-          <motion.article className="bento-card bento-skills" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={reveal}>
-            <span className="bento-label">Core toolkit</span><h3>What I build with</h3>
-            <div className="skill-cloud"><span>Java</span><span>Spring Boot</span><span>Python</span><span>FastAPI</span><span>PostgreSQL</span><span>AI agents</span></div>
-          </motion.article>
-          <motion.article className="bento-card bento-education" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={reveal}>
-            <span className="bento-label">Education</span><strong>2027</strong><h3>B.Tech — CS &amp; Business Systems</h3><p>M. Kumarasamy College of Engineering</p>
-          </motion.article>
-          <motion.article className="bento-card bento-focus" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={reveal}>
-            <span className="bento-label">Current focus</span><h3>Backend engineering<br/>AI systems<br/>Secure software</h3><Asterisk aria-hidden="true" />
-          </motion.article>
-          <motion.article className="bento-card bento-proof" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={reveal}>
-            <span className="bento-label">Proof, not promises</span><div><span><strong>03</strong> internships</span><span><strong>03</strong> flagship builds</span><span><strong>01</strong> patent application</span></div>
-          </motion.article>
-          <motion.article className="bento-card bento-connect" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={reveal}>
-            <span className="bento-label">Connect</span><h3>Let&apos;s stay in touch.</h3>
-            <div><a href="https://www.linkedin.com/in/dharaneeshlinkk/" target="_blank" rel="noreferrer"><Linkedin size={19}/>LinkedIn</a><a href="https://wa.me/919019145349" target="_blank" rel="noreferrer"><MessageCircle size={19}/>WhatsApp</a><a href="https://www.instagram.com/dkn3z" target="_blank" rel="noreferrer"><Instagram size={19}/>@dkn3z</a></div>
-          </motion.article>
-          <motion.a className="bento-card bento-resume" href="/dharaneesh-kesavan-resume.pdf" download initial="hidden" whileInView="visible" viewport={{ once: true }} variants={reveal}>
-            <span className="bento-label">The full story</span><h3>Download my résumé</h3><Download size={30}/>
-          </motion.a>
-        </div>
-      </section>
-
-      <footer className="footer">
-        <div className="shell footer-inner">
-          <p>Have a role, project, or ambitious idea?</p>
-          <a href="mailto:dharaneeshk89@gmail.com">Let&apos;s build something <MoveRight /></a>
-          <div className="footer-bottom">
-            <span>© 2026 Dharaneesh Kesavan</span>
-            <span className="socials"><a href="https://www.linkedin.com/in/dharaneeshlinkk/" target="_blank" rel="noreferrer"><Linkedin size={14}/> LinkedIn</a><a href="https://github.com/Bankai11" target="_blank" rel="noreferrer"><Github size={14}/> GitHub</a></span>
-            <a href="#top">Back to top ↑</a>
-          </div>
-        </div>
-      </footer>
     </main>
   );
 }
